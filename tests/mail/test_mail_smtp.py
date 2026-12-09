@@ -213,11 +213,28 @@ def test_connect_failures_become_mail_error(error: Exception) -> None:
         Mailer(config(), PASSWORD).send("s", "b", ["a@example.com"])
 
 
-def test_refused_recipients_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partly_refused_recipients_are_returned_not_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # smtplib returns this dict only when at least one other recipient was accepted, so
+    # the message has been delivered and must not be reported as a failure.
     monkeypatch.setattr(
         FakeSMTP,
         "send_message",
         lambda self, msg, from_addr, to_addrs: {"a@example.com": (550, b"no")},
     )
-    with pytest.raises(MailError, match="refused"):
+    refused = Mailer(config(), PASSWORD).send("s", "b", ["a@example.com", "b@example.com"])
+    assert refused == ("a@example.com",)
+
+
+def test_all_recipients_refused_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(self: object, msg: object, from_addr: str, to_addrs: list[str]) -> None:
+        raise smtplib.SMTPRecipientsRefused({a: (550, b"no") for a in to_addrs})
+
+    monkeypatch.setattr(FakeSMTP, "send_message", refuse)
+    with pytest.raises(MailError, match="send failed"):
         Mailer(config(), PASSWORD).send("s", "b", ["a@example.com"])
+
+
+def test_normal_send_reports_no_refusals() -> None:
+    assert Mailer(config(), PASSWORD).send("s", "b", ["a@example.com"]) == ()

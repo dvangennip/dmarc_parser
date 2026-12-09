@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import smtplib
 from collections.abc import Sequence
@@ -11,14 +12,15 @@ from email.message import EmailMessage
 from email.policy import SMTP as SMTP_POLICY
 from email.utils import format_datetime, make_msgid
 
-from dmarc_parser.config import SmtpConfig
+from dmarc_parser.config import SmtpConfig, is_valid_address
 from dmarc_parser.mail.errors import MailError, scrub
 from dmarc_parser.mail.extract import sanitize_text
 from dmarc_parser.mail.imap import tls_context
 
 MAX_SUBJECT_LENGTH = 200
 MAX_RECIPIENTS = 100
-_ADDRESS_RE = re.compile(r"^[^@\s<>,;:\"()\[\]\\]{1,64}@[A-Za-z0-9.-]{1,253}$")
+
+log = logging.getLogger(__name__)
 
 
 def _domain_of(address: str) -> str:
@@ -46,9 +48,9 @@ class Mailer:
         if len(recipients) > MAX_RECIPIENTS:
             raise MailError(f"SMTP: too many recipients ({len(recipients)})")
         for rcpt in recipients:
-            if not isinstance(rcpt, str) or not _ADDRESS_RE.match(rcpt):
+            if not isinstance(rcpt, str) or not is_valid_address(rcpt):
                 raise MailError(f"SMTP: invalid recipient address {scrub(str(rcpt))[:100]!r}")
-        if not _ADDRESS_RE.match(self._smtp.from_addr):
+        if not is_valid_address(self._smtp.from_addr):
             raise MailError("SMTP: invalid from address")
 
         msg = EmailMessage(policy=SMTP_POLICY)
@@ -62,8 +64,11 @@ class Mailer:
         msg.set_content(body.replace("\x00", ""), subtype="plain", charset="utf-8")
         return msg
 
-    def send(self, subject: str, body: str, recipients: Sequence[str]) -> None:
-        """Send one message. Raises MailError on any failure; never leaks the password."""
+    def send(self, subject: str, body: str, recipients: Sequence[str]) -> tuple[str, ...]:
+        """Send one message and return the recipients the server refused (usually none).
+
+        Raises MailError when the message reached nobody; never leaks the password.
+        """
         msg = self.build_message(subject, body, recipients)
         cfg = self._smtp
         where = f"SMTP {cfg.host}:{cfg.port}"
@@ -86,7 +91,10 @@ class Mailer:
                 client.login(cfg.username, self._password)
             refused = client.send_message(msg, from_addr=cfg.from_addr, to_addrs=list(recipients))
             if refused:
-                raise MailError(f"{where}: {len(refused)} recipient(s) refused")
+                # The server accepted the message for everyone else, so this is a
+                # delivery, not a failure: retrying would send those people a duplicate.
+                log.warning("%s: %d recipient(s) refused", where, len(refused))
+            return tuple(refused)
         except MailError:
             raise
         except smtplib.SMTPAuthenticationError as exc:

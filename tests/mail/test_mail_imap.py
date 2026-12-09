@@ -237,7 +237,8 @@ def test_one_bad_message_does_not_stop_the_rest(server: FakeServer) -> None:
         server.add("INBOX", report_mail(i))
     server.no_on_body_fetch = {2}
     messages = fetch_all(account())
-    assert [(m.uid, m.malformed) for m in messages] == [(1, False), (2, True), (3, False)]
+    assert [(m.uid, m.fetch_failed) for m in messages] == [(1, False), (2, True), (3, False)]
+    assert not any(m.malformed for m in messages)  # a refused download may be temporary
 
 
 def test_connection_lost_mid_fetch_raises_mail_error(server: FakeServer) -> None:

@@ -65,6 +65,8 @@ def test_monitors_subdomains_but_not_lookalikes():
         (lambda c: c["smtp"].update(from_addr="a@b.c\r\nBcc: x@y.z"), "valid email"),
         (lambda c: c["digest"].update(recipients=[]), "at least one recipient"),
         (lambda c: c["digest"].update(recipients=["nope"]), "valid email"),
+        (lambda c: c["digest"].update(recipients=["ops@my_host.example"]), "valid email"),
+        (lambda c: c["smtp"].update(from_addr="a:b@example.com"), "valid email"),
         (lambda c: c["digest"].update(daily_time="25:00"), "must be a time"),
         (lambda c: c["digest"].update(weekly_day="someday"), "weekly_day"),
         (lambda c: c["digest"].update(subject_prefix="x\ny"), "printable"),
@@ -112,3 +114,36 @@ def test_get_secret():
     assert get_secret("A", {"A": ""}) is None
     assert get_secret("A", {}) is None
     assert get_secret(None, {}) is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["ops@my_host.example", "a b@example.com", "a@b@example.com", "a:b@example.com", "x@[1.2.3.4]"],
+)
+def test_config_and_mailer_agree_on_addresses(address):
+    # Whatever the config check lets through, the mailer must be able to send to.
+    from dmarc_parser.config import is_valid_address
+    from dmarc_parser.mail import Mailer, MailError
+
+    raw = base()
+    raw["digest"]["recipients"] = [address]
+    assert not is_valid_address(address)
+    with pytest.raises(ConfigError, match="valid email"):
+        parse_config(raw)
+    raw["digest"]["recipients"] = ["ok@example.com"]
+    with pytest.raises(MailError, match="invalid recipient"):
+        Mailer(parse_config(raw).smtp, None).build_message("s", "b", [address])
+
+
+def test_healthcheck_passes_when_status_api_is_disabled(monkeypatch):
+    from dmarc_parser.__main__ import cmd_healthcheck
+
+    raw = base()
+    raw["api"] = {"enabled": False}
+    monkeypatch.setattr("dmarc_parser.__main__.load_config", lambda: parse_config(raw))
+    assert cmd_healthcheck(None) == 0
+
+    # Enabled but nothing listening: still a failure.
+    raw["api"] = {"enabled": True, "port": 1}
+    monkeypatch.delenv("DMARC_HEALTHCHECK_PORT", raising=False)
+    assert cmd_healthcheck(None) == 1

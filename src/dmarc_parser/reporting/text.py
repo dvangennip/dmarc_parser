@@ -24,10 +24,16 @@ EN_DASH = chr(0x2013)
 # and line/paragraph separators.
 _DROP = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
-# A dotted name ending in an alphabetic label of 2+ characters ("evil.example").
+# Characters mail clients and browsers accept as the dot of a host name: the ASCII
+# full stop and the ideographic and full/half-width full stops.
+_DOTS = ".\u3002\uff0e\uff61"
+# A dotted name ending in a label of 2+ characters that starts with a letter
+# ("evil.example"). Letters and digits of any script count, so an internationalised
+# name is caught as well.
 _HOST_RE = re.compile(
-    r"(?<![\w.-])(?:[a-z0-9_-]{1,63}\.)+[a-z][a-z0-9-]{0,61}[a-z0-9](?![\w-])", re.IGNORECASE
+    rf"(?<![\w{_DOTS}-])(?:[\w-]{{1,63}}[{_DOTS}])+[^\W\d_][\w-]{{0,61}}[^\W_](?![\w-])"
 )
+_DOT_RE = re.compile(f"[{_DOTS}]")
 _SCHEME_RE = re.compile(r"\b(h)(tt)(ps?)(:)//", re.IGNORECASE)
 _OTHER_SCHEME_RE = re.compile(r"\b(ftp|file|mailto|javascript|data)(:)", re.IGNORECASE)
 
@@ -64,7 +70,7 @@ def defang(text: str, keep: Iterable[str] = ()) -> str:
         lower = name.lower()
         if any(lower == k or lower.endswith("." + k) for k in keep_list):
             return name
-        return name.replace(".", "[.]")
+        return _DOT_RE.sub("[.]", name)
 
     text = _SCHEME_RE.sub(lambda m: "hxx" + m.group(3) + "[:]//", text)
     text = _OTHER_SCHEME_RE.sub(lambda m: m.group(1) + "[:]", text)

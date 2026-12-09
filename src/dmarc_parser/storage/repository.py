@@ -40,6 +40,8 @@ from dmarc_parser.models import (
 )
 from dmarc_parser.storage.db import Database
 
+_SEVERITY_RANK = {Severity.INFO: 0, Severity.WARNING: 1, Severity.CRITICAL: 2}
+
 # --------------------------------------------------------------------------
 # Row-mapping helpers (reusable by further queries)
 # --------------------------------------------------------------------------
@@ -450,6 +452,13 @@ class Repository:
             )
             if cur.rowcount == 1:
                 return True
+            # An issue that got worse is announced again straight away instead of
+            # waiting for the weekly reminder: forget that it was notified.
+            conn.execute(
+                "UPDATE findings SET last_notified_at = NULL WHERE key = ? AND"
+                " (CASE severity WHEN 'critical' THEN 2 WHEN 'warning' THEN 1 ELSE 0 END) < ?",
+                (finding.key, _SEVERITY_RANK[finding.severity]),
+            )
             conn.execute(
                 "UPDATE findings SET rule = ?, severity = ?, domain = ?, title = ?, detail = ?,"
                 " data = ?, last_seen = ? WHERE key = ?",

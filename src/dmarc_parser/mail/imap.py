@@ -315,7 +315,7 @@ class ImapFetcher:
                         size = self._sizes([uid]).get(uid)
                     except _CommandFailed as exc:
                         log.warning("%s: size of UID %d unavailable: %s", self._where(), uid, exc)
-                        yield self._message(uid, 0, malformed=True)
+                        yield self._message(uid, 0, fetch_failed=True)
                         continue
                 if size is None:
                     log.info("%s: UID %d disappeared before fetch", self._where(), uid)
@@ -371,7 +371,7 @@ class ImapFetcher:
                 raise _CommandFailed(f"{self._where()}: no body in FETCH response")
         except _CommandFailed as exc:
             log.warning("%s: UID %d could not be fetched: %s", self._where(), uid, exc)
-            return self._message(uid, size, malformed=True)
+            return self._message(uid, size, fetch_failed=True)
         if len(body) > self._limits.max_message_bytes:
             return self._message(uid, len(body), oversized=True)
         extracted = extract_message(body, self._limits)
@@ -391,7 +391,7 @@ class ImapFetcher:
         )
 
     def _message(
-        self, uid: int, size: int, *, oversized: bool = False, malformed: bool = False
+        self, uid: int, size: int, *, oversized: bool = False, fetch_failed: bool = False
     ) -> FetchedMessage:
         return FetchedMessage(
             account=self._account.name,
@@ -400,7 +400,7 @@ class ImapFetcher:
             uid=uid,
             size=size,
             oversized=oversized,
-            malformed=malformed,
+            fetch_failed=fetch_failed,
         )
 
     # ------------------------------------------------------------------ moving

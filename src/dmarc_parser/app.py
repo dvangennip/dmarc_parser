@@ -39,6 +39,9 @@ POLL_BACKOFF_CAP_SECONDS = 6 * 3600
 DIGEST_BACKOFF_BASE_SECONDS = 300
 DIGEST_BACKOFF_CAP_SECONDS = 3600
 PRUNE_INTERVAL = timedelta(hours=24)
+# A message that cannot be downloaded or hits an internal error is tried again on later
+# polls, holding the mailbox cursor in place, before it is skipped for good.
+MAX_INGEST_ATTEMPTS = 5
 
 # Rejections that only mean "this was not a DMARC report" are informational.
 # Everything else suggests a hostile or broken sender and warrants attention.
@@ -60,7 +63,9 @@ class Fetcher(Protocol):
 
 
 class Sender(Protocol):
-    def send(self, subject: str, body: str, recipients: Sequence[str]) -> None: ...
+    def send(self, subject: str, body: str, recipients: Sequence[str]) -> Sequence[str] | None:
+        """Send one message; return the recipients the server refused, if any."""
+        ...
 
 
 FetcherFactory = Callable[[AccountConfig, Limits, str], AbstractContextManager[Fetcher]]
@@ -123,20 +128,38 @@ class Service:
         self._last_tick: datetime | None = None
         self._last_prune: datetime | None = None
         self._accounts = {a.name: AccountStatus() for a in config.accounts}
+        self._attempts: dict[tuple[str, int, int], int] = {}
         self._digests = {"daily": DigestStatus(), "weekly": DigestStatus()}
 
     # ------------------------------------------------------------------
     # Ingestion
     # ------------------------------------------------------------------
 
-    def ingest_message(self, msg: FetchedMessage, now: datetime) -> IngestStatus:
-        """Run one fetched message through parsing and storage. Never raises."""
-        try:
-            status, detail = self._ingest(msg, now)
-        except Exception:
-            log.exception("unexpected failure on message uid=%s account=%s", msg.uid, msg.account)
-            status, detail = IngestStatus.ERROR, "internal error while processing"
-            self._event("ingest_error", Severity.WARNING, detail, now, msg)
+    def ingest_message(
+        self, msg: FetchedMessage, now: datetime, *, final: bool = True
+    ) -> IngestStatus:
+        """Run one fetched message through parsing and storage. Never raises.
+
+        ``IngestStatus.ERROR`` means the message could not be downloaded or an internal
+        error occurred. With ``final=False`` such a failure is not recorded, because the
+        caller will try the message again.
+        """
+        status: IngestStatus
+        detail: str | None
+        if msg.fetch_failed:
+            status, detail = IngestStatus.ERROR, "message could not be downloaded from the mailbox"
+        else:
+            try:
+                status, detail = self._ingest(msg, now)
+            except Exception:
+                log.exception(
+                    "unexpected failure on message uid=%s account=%s", msg.uid, msg.account
+                )
+                status, detail = IngestStatus.ERROR, "internal error while processing"
+        if status is IngestStatus.ERROR:
+            if not final:
+                return status
+            self._event("ingest_error", Severity.WARNING, f"{detail}; skipped", now, msg)
         try:
             self.repo.log_message(msg, status, detail, now)
         except Exception:
@@ -260,7 +283,24 @@ class Service:
                 for msg in fetcher.fetch_new(cursor):
                     if self._stop.is_set():
                         break
-                    outcome = self.ingest_message(msg, self._clock())
+                    key = (account.name, msg.uidvalidity, msg.uid)
+                    attempt = self._attempts.get(key, 0) + 1
+                    final = attempt >= MAX_INGEST_ATTEMPTS
+                    outcome = self.ingest_message(msg, self._clock(), final=final)
+                    if outcome is IngestStatus.ERROR and not final:
+                        # Leave the cursor where it is: this message, and the ones after
+                        # it, are picked up again on the next poll.
+                        self._attempts[key] = attempt
+                        counts["retry_later"] = 1
+                        log.warning(
+                            "uid=%s account=%s failed (attempt %d of %d); will retry",
+                            msg.uid,
+                            account.name,
+                            attempt,
+                            MAX_INGEST_ATTEMPTS,
+                        )
+                        break
+                    self._attempts.pop(key, None)
                     counts[outcome.value] = counts.get(outcome.value, 0) + 1
                     if account.mode == "dedicated" and outcome in (
                         IngestStatus.STORED,
@@ -338,7 +378,7 @@ class Service:
         if dry_run:
             return digest
         if digest is not None:
-            self.mailer.send(digest.subject, digest.body, self.config.digest.recipients)
+            self._send(digest, now)
             # Only what the digest actually listed; findings cut by its length cap stay
             # pending and are sent with the next one.
             self.repo.mark_findings_notified(digest.finding_keys, now)
@@ -359,9 +399,25 @@ class Service:
         stats = self.analyzer.weekly_stats(end - timedelta(days=7), end)
         digest = build_weekly(stats, config=self.config, now=now)
         if not dry_run:
-            self.mailer.send(digest.subject, digest.body, self.config.digest.recipients)
+            self._send(digest, now)
             log.info("weekly digest sent")
         return digest
+
+    def _send(self, digest: Digest, now: datetime) -> None:
+        """Send a digest. A recipient the server refuses is noted, not retried.
+
+        The other recipients already have the message at that point, so treating the
+        send as failed would deliver it to them again on every retry.
+        """
+        refused = self.mailer.send(digest.subject, digest.body, self.config.digest.recipients)
+        for address in refused or ():
+            self._event(
+                "recipient_refused",
+                Severity.INFO,
+                "the mail server refused a digest recipient",
+                now,
+                data={"recipient": address},
+            )
 
     def _state_time(self, key: str) -> datetime | None:
         value = self.repo.get_state(key)

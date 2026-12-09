@@ -196,9 +196,14 @@ def cmd_ingest_file(args: argparse.Namespace) -> int:
 def cmd_healthcheck(_: argparse.Namespace) -> int:
     """Exit 0 if the local status API reports healthy. Used by Docker."""
     try:
-        port = load_config().api.port
+        api = load_config().api
     except ConfigError:
         return 1
+    if not api.enabled:
+        # Nothing listens to ask, so only the process itself can be vouched for: Docker
+        # runs this inside the container, and a crashed service stops the container.
+        return 0
+    port = api.port
     port = int(os.environ.get("DMARC_HEALTHCHECK_PORT", port))
     try:
         url = f"http://127.0.0.1:{port}/healthz"

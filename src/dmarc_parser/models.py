@@ -153,6 +153,9 @@ class FetchedMessage:
     attachments: tuple[Attachment, ...] = ()
     oversized: bool = False  # skipped without download because it exceeded limits
     malformed: bool = False  # could not be parsed as a MIME message
+    # The server refused or garbled the download. Unlike ``malformed`` this may be
+    # temporary, so the message is retried before it is given up on.
+    fetch_failed: bool = False
     # Recognised but unsupported report kind: "tlsrpt" or "forensic". None otherwise.
     skipped_kind: str | None = None
 

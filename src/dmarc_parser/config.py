@@ -26,7 +26,9 @@ _DOMAIN_RE = re.compile(
 )
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 _ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
-_EMAIL_RE = re.compile(r"^[^@\s<>,;\"]{1,64}@[^@\s<>,;\"]{1,253}$")
+# The one definition of an acceptable address, shared with the mailer so that an
+# address which passes the config check cannot be refused when a digest is sent.
+_EMAIL_RE = re.compile(r"^[^@\s<>,;:\"()\[\]\\]{1,64}@[A-Za-z0-9.-]{1,253}$")
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
@@ -520,8 +522,13 @@ def _host(value: str, where: str) -> str:
     return value
 
 
+def is_valid_address(value: str) -> bool:
+    """True if ``value`` is a plain ``local@domain`` address the mailer will accept."""
+    return _EMAIL_RE.match(value) is not None
+
+
 def _email(value: str, where: str) -> str:
-    if not _EMAIL_RE.match(value):
+    if not is_valid_address(value):
         raise ConfigError(f"{where}: {value!r} is not a valid email address")
     return value
 

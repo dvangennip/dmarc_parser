@@ -18,7 +18,13 @@ from parsing_samples import (
 
 from dmarc_parser.config import Limits
 from dmarc_parser.parsing import RejectCode, ReportRejected, decompress, parse_attachment
-from dmarc_parser.parsing.decompress import MAX_ZIP_ENTRIES, RATIO_FLOOR, Format, sniff
+from dmarc_parser.parsing.decompress import (
+    MAX_GZIP_MEMBERS,
+    MAX_ZIP_ENTRIES,
+    RATIO_FLOOR,
+    Format,
+    sniff,
+)
 
 LIMITS = Limits()
 XML = report()
@@ -412,3 +418,60 @@ def test_zip_overlapping_entries() -> None:
     tail[16:20] = cd.to_bytes(4, "little")
     forged = bytes(data[:cd]) + entry + entry + bytes(tail)
     assert rejected(forged) in (RejectCode.ARCHIVE_MEMBERS, RejectCode.BAD_ARCHIVE)
+
+
+# --------------------------------------------------------------------------
+# Review fixes: junk archives, gzip member floods, zip64
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        gz(b"just some plain text, not a report"),
+        zipped([("invoice.exe", b"MZ\x90\x00" + b"\x00" * 64)]),
+        zipped([("notes.txt", b"hello")]),
+        gz(b""),
+    ],
+)
+def test_archive_of_something_else_is_ordinary_junk(data: bytes) -> None:
+    # Spam with a zipped program must not look like a broken report.
+    assert rejected(data) is RejectCode.UNSUPPORTED_TYPE
+
+
+def test_gzip_member_count_is_capped() -> None:
+    assert decompress(gz(XML) + gz(b"") * (MAX_GZIP_MEMBERS - 1), LIMITS) == XML
+    assert rejected(gz(XML) + gz(b"") * MAX_GZIP_MEMBERS) is RejectCode.ARCHIVE_MEMBERS
+
+
+def test_gzip_flood_of_empty_members_is_refused_quickly() -> None:
+    empty = gz(b"")
+    flood = empty * (LIMITS.max_attachment_bytes // len(empty))
+    start = time.perf_counter()
+    assert rejected(flood) is RejectCode.ARCHIVE_MEMBERS
+    assert time.perf_counter() - start < 0.5
+
+
+def _refuse_zipfile(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("zipfile must not be reached")
+
+    monkeypatch.setattr(zipfile, "ZipFile", boom)
+
+
+def test_zip64_locator_is_refused_before_zipfile(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = bytearray(zipped(data=XML))
+    eocd = data.rfind(b"PK\x05\x06")
+    # A zip64 locator sits directly before the end record and redirects zipfile to a
+    # second directory whose entry count the pre-check would never see.
+    data[eocd:eocd] = b"PK\x06\x07" + b"\x00" * 16
+    _refuse_zipfile(monkeypatch)
+    assert rejected(bytes(data)) is RejectCode.BAD_ARCHIVE
+
+
+def test_zip64_sentinel_counts_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = bytearray(zipped(data=XML))
+    eocd = data.rfind(b"PK\x05\x06")
+    data[eocd + 10 : eocd + 12] = b"\xff\xff"  # total entries: "see the zip64 record"
+    _refuse_zipfile(monkeypatch)
+    assert rejected(bytes(data)) is RejectCode.BAD_ARCHIVE

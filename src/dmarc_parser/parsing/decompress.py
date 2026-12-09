@@ -32,11 +32,17 @@ RATIO_FLOOR = 1024 * 1024
 # archive has one file (occasionally preceded by a directory entry).
 MAX_ZIP_ENTRIES = 16
 
+# A real report is one gzip member. A stream of thousands of tiny members costs CPU
+# per member while producing no output, so it is refused once it passes this count.
+MAX_GZIP_MEMBERS = 16
+
 _GZIP_MAGIC = b"\x1f\x8b"
 _ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 _EOCD_SIG = b"PK\x05\x06"
 _CDH_SIG = b"PK\x01\x02"
 _EOCD_LEN = 22
+_ZIP64_LOCATOR_SIG = b"PK\x06\x07"
+_ZIP64_LOCATOR_LEN = 20
 _CDH_LEN = 46
 _MAX_EOCD_SEARCH = _EOCD_LEN + 0xFFFF  # EOCD plus maximum archive comment
 _ZIP_AES = 99  # WinZip AES "compression" method: always encrypted
@@ -99,6 +105,10 @@ def decompress(data: bytes, limits: Limits) -> bytes:
     nested = sniff(out)
     if nested in (Format.GZIP, Format.ZIP):
         raise ReportRejected(RejectCode.NESTED_ARCHIVE, f"{fmt.value} contains another archive")
+    if nested is None:
+        # An archive of something else entirely (a program, a text file): ordinary junk
+        # mail, treated like any other attachment that is not XML.
+        raise ReportRejected(RejectCode.UNSUPPORTED_TYPE, f"{fmt.value} does not contain XML")
     return out
 
 
@@ -165,6 +175,10 @@ def _gunzip(data: bytes, limits: Limits) -> bytes:
             if members and data.count(0, pos) == n - pos:
                 break
             raise ReportRejected(RejectCode.BAD_ARCHIVE, "unexpected data after gzip stream")
+        if members >= MAX_GZIP_MEMBERS:
+            raise ReportRejected(
+                RejectCode.ARCHIVE_MEMBERS, f"gzip holds more than {MAX_GZIP_MEMBERS} members"
+            )
         d = zlib.decompressobj(wbits=31)
         while not d.eof:
             if pos >= n:
@@ -191,7 +205,15 @@ def _count_zip_entries(data: bytes) -> int:
     eocd = data.rfind(_EOCD_SIG, max(0, len(data) - _MAX_EOCD_SEARCH))
     if eocd < 0 or eocd + _EOCD_LEN > len(data):
         raise ReportRejected(RejectCode.BAD_ARCHIVE, "zip end-of-directory record not found")
+    # zip64 moves the real entry count and directory location into a second record
+    # that ``zipfile`` would follow and this walk would not. No report needs zip64
+    # (it is for archives over 4 GB or 65,535 entries), so it is refused outright.
+    locator = eocd - _ZIP64_LOCATOR_LEN
+    if locator >= 0 and data[locator : locator + 4] == _ZIP64_LOCATOR_SIG:
+        raise ReportRejected(RejectCode.BAD_ARCHIVE, "zip64 archives are not supported")
     (declared, cd_size) = struct.unpack_from("<xxxxxxxxxxHI", data, eocd)
+    if declared == 0xFFFF or cd_size == 0xFFFFFFFF:
+        raise ReportRejected(RejectCode.BAD_ARCHIVE, "zip64 archives are not supported")
     if declared > MAX_ZIP_ENTRIES:
         raise ReportRejected(RejectCode.ARCHIVE_MEMBERS, f"zip declares {declared} entries")
     cd_start = eocd - cd_size

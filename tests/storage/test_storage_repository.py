@@ -273,14 +273,37 @@ def test_findings_lifecycle(repo: Repository) -> None:
 def test_findings_upsert_preserves_notification_state(db: Database, repo: Repository) -> None:
     repo.upsert_finding(_finding(), NOW)
     repo.mark_findings_notified(["k1"], NOW)
-    repo.upsert_finding(_finding(severity=Severity.CRITICAL, title="t2"), NOW + DAY)
+    repo.upsert_finding(_finding(title="t2"), NOW + DAY)
     row = db.connection.execute("SELECT * FROM findings").fetchone()
     assert (row["first_seen"], row["last_notified_at"]) == (
         int(NOW.timestamp()),
         int(NOW.timestamp()),
     )
     assert row["last_seen"] == int((NOW + DAY).timestamp())
-    assert (row["severity"], row["title"]) == ("critical", "t2")
+    assert (row["severity"], row["title"]) == ("warning", "t2")
+
+
+def test_finding_that_gets_worse_is_announced_again(repo: Repository) -> None:
+    week = timedelta(days=7)
+    repo.upsert_finding(_finding(severity=Severity.INFO), NOW)
+    repo.mark_findings_notified(["k1"], NOW)
+
+    # Same severity, and a lower one, stay quiet until the weekly reminder.
+    repo.upsert_finding(_finding(severity=Severity.INFO), NOW + DAY)
+    assert repo.findings_pending(NOW + DAY, week) == []
+
+    worse = _finding(severity=Severity.WARNING)
+    repo.upsert_finding(worse, NOW + DAY)
+    assert repo.findings_pending(NOW + DAY, week) == [worse]
+    repo.mark_findings_notified(["k1"], NOW + DAY)
+
+    worst = _finding(severity=Severity.CRITICAL)
+    repo.upsert_finding(worst, NOW + 2 * DAY)
+    assert repo.findings_pending(NOW + 2 * DAY, week) == [worst]
+    repo.mark_findings_notified(["k1"], NOW + 2 * DAY)
+
+    repo.upsert_finding(_finding(severity=Severity.WARNING), NOW + 3 * DAY)
+    assert repo.findings_pending(NOW + 3 * DAY, week) == []
 
 
 def test_findings_multiple_and_none_domain(repo: Repository) -> None:

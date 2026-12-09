@@ -91,3 +91,25 @@ def test_table_alignment_and_truncation() -> None:
     assert lines[1].endswith("    1") and lines[2].endswith("1,000")
     assert len({len(line) for line in lines}) == 1
     assert "..." in lines[2]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("b\u00fccher.de", "b\u00fccher[.]de"),
+        (
+            "\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444",
+            "\u043f\u0440\u0438\u043c\u0435\u0440[.]\u0440\u0444",
+        ),
+        ("mail.b\u00fccher.example", "mail[.]b\u00fccher[.]example"),
+        ("evil\u3002example", "evil[.]example"),
+        ("evil\uff0eexample\uff61com", "evil[.]example[.]com"),
+    ],
+)
+def test_defang_covers_internationalised_names(text: str, expected: str) -> None:
+    assert defang(text) == expected
+    assert defang(f"see {text} now") == f"see {expected} now"
+
+
+def test_defang_keeps_monitored_international_domain() -> None:
+    assert defang("b\u00fccher.de", ["b\u00fccher.de"]) == "b\u00fccher.de"

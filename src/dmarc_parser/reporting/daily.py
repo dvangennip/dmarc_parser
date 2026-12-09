@@ -70,6 +70,12 @@ _EVENTS: dict[str, tuple[str, str, str, str | None]] = {
         "Check the outgoing mail (SMTP) settings and password. The service keeps retrying.",
         None,
     ),
+    "recipient_refused": (
+        "digest recipient refused by the mail server",
+        "digest recipients refused by the mail server",
+        "",
+        "recipient",
+    ),
     "imap_recovered": ("mailbox reachable again", "mailbox recoveries", "", None),
 }
 

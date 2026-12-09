@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from dmarc_parser.app import Service
+from dmarc_parser.app import MAX_INGEST_ATTEMPTS, Service
 from dmarc_parser.config import parse_config
 from dmarc_parser.mail import MailError, extract_message
 from dmarc_parser.models import FetchedMessage, Finding, IngestStatus, Severity
@@ -495,3 +495,200 @@ def test_status_contains_no_secrets_or_mail_content(env):
     assert "secret" not in text and "Report Domain" not in text
     assert svc.status()["database"]["reports"] == 1
     assert IngestStatus.STORED.value in svc.status()["accounts"]["box"]["last_poll_counts"]
+
+
+# -- review fixes --------------------------------------------------------------
+
+
+class FlakyMailbox(Mailbox):
+    """A mailbox whose server refuses to hand over some messages for a while."""
+
+    def __init__(self):
+        super().__init__()
+        self.refuse = {}  # uid -> number of polls on which the download still fails
+
+    def factory(self, account, limits, password):
+        inner = super().factory(account, limits, password)
+        box = self
+
+        class Fetcher:
+            def __init__(self, real):
+                self.real = real
+
+            def fetch_new(self, cursor):
+                for msg in self.real.fetch_new(cursor):
+                    if box.refuse.get(msg.uid, 0) > 0:
+                        box.refuse[msg.uid] -= 1
+                        yield FetchedMessage(
+                            account=msg.account,
+                            folder=msg.folder,
+                            uidvalidity=msg.uidvalidity,
+                            uid=msg.uid,
+                            size=msg.size,
+                            fetch_failed=True,
+                        )
+                    else:
+                        yield msg
+
+            def mark_processed(self, msg):
+                self.real.mark_processed(msg)
+
+        @contextmanager
+        def session():
+            with inner as real:
+                yield Fetcher(real)
+
+        return session()
+
+
+def flaky_service(tmp_path, box, out=None):
+    clock = Clock(START + 20 * DAY)
+    svc = Service(
+        make_config(tmp_path),
+        env={"PW": "secret"},
+        clock=clock,
+        fetcher_factory=box.factory,
+        mailer=out or Outbox(),
+    )
+    return svc, clock
+
+
+def three_reports(box, rng):
+    reports = [
+        make_report(rng, domain="example.com", begin=START + i * DAY, reporter="google")
+        for i in range(3)
+    ]
+    for i, report in enumerate(reports):
+        box.deliver(email_for(report, rng, i))
+    return reports
+
+
+def test_message_that_fails_to_download_once_is_not_lost(tmp_path):
+    box = FlakyMailbox()
+    svc, clock = flaky_service(tmp_path, box)
+    try:
+        reports = three_reports(box, random.Random(31))
+        box.refuse = {2: 1}
+
+        assert svc.poll_all()
+        # The cursor stops in front of the failed message; nothing after it is skipped.
+        assert svc.repo.get_cursor("box", "INBOX").last_uid == 1
+        assert sorted(stored_reports(svc), key=key) == sorted(reports[:1], key=key)
+        events = svc.repo.events_between(clock.now - DAY, clock.now + DAY)
+        assert [e.kind for e in events if e.kind == "ingest_error"] == []
+
+        assert svc.poll_all()
+        assert svc.repo.get_cursor("box", "INBOX").last_uid == 3
+        assert sorted(stored_reports(svc), key=key) == sorted(reports, key=key)
+        assert svc.repo.counts()["messages"].get("error", 0) == 0
+    finally:
+        svc.close()
+
+
+def test_message_that_never_downloads_is_skipped_with_a_warning(tmp_path):
+    box = FlakyMailbox()
+    svc, clock = flaky_service(tmp_path, box)
+    try:
+        reports = three_reports(box, random.Random(32))
+        box.refuse = {2: 10**6}
+
+        for _ in range(MAX_INGEST_ATTEMPTS - 1):
+            assert svc.poll_all()
+            assert svc.repo.get_cursor("box", "INBOX").last_uid == 1
+        assert svc.poll_all()
+
+        # Given up on message 2 only: the mailbox is not blocked for ever.
+        assert svc.repo.get_cursor("box", "INBOX").last_uid == 3
+        assert sorted(stored_reports(svc), key=key) == sorted([reports[0], reports[2]], key=key)
+        assert svc.repo.counts()["messages"].get("error", 0) == 1
+        events = svc.repo.events_between(clock.now - DAY, clock.now + DAY)
+        errors = [e for e in events if e.kind == "ingest_error"]
+        assert len(errors) == 1 and "could not be downloaded" in errors[0].message
+    finally:
+        svc.close()
+
+
+def test_internal_error_during_ingest_is_retried(env, monkeypatch):
+    svc, box, _, clock, _ = env
+    reports = three_reports(box, random.Random(33))
+    real = svc.repo.store_report
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(svc.repo, "store_report", flaky)
+
+    assert svc.poll_all()
+    assert svc.repo.get_cursor("box", "INBOX").last_uid == 1
+    assert svc.poll_all()
+    assert svc.repo.get_cursor("box", "INBOX").last_uid == 3
+    assert sorted(stored_reports(svc), key=key) == sorted(reports, key=key)
+    assert svc.repo.counts()["messages"].get("error", 0) == 0
+    events = svc.repo.events_between(clock.now - DAY, clock.now + DAY)
+    assert not [e for e in events if e.kind == "ingest_error"]
+    # In dedicated mode all three were moved once stored.
+    assert sorted(box.moved) == [1, 2, 3]
+
+
+def test_refused_recipient_does_not_make_the_digest_resend(env):
+    svc, _, out, clock, _ = env
+    sends = []
+
+    def send(subject, body, recipients):
+        sends.append(subject)
+        return ("gone@example.com",)
+
+    out.send = send
+    svc.tick()  # first start: records the current slots without sending
+    for _ in range(6 * 120):  # six hours of 30-second ticks, across the 07:00 slot
+        clock.now += timedelta(seconds=30)
+        svc.tick()
+    clock.now += 7 * DAY
+    for _ in range(120):
+        clock.now += timedelta(seconds=30)
+        svc.tick()
+
+    # At most one weekly digest per weekly slot passed, never a retry storm.
+    assert 1 <= len(sends) <= 2, sends
+    assert svc.status()["digests"]["weekly"]["last_error"] is None
+    events = svc.repo.events_between(clock.now - 30 * DAY, clock.now + DAY)
+    refused = [e for e in events if e.kind == "recipient_refused"]
+    assert len(refused) == len(sends)
+    assert all(e.severity is Severity.INFO for e in refused)
+    assert not [e for e in events if e.kind == "smtp_error"]
+
+
+def test_junk_archives_do_not_trigger_a_daily_digest(env):
+    import gzip
+    import io
+    import zipfile
+    from email.message import EmailMessage
+
+    svc, box, out, clock, _ = env
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("invoice.exe", b"MZ\x90\x00" + b"\x00" * 200)
+    for name, payload, subtype in (
+        ("invoice.zip", buf.getvalue(), "zip"),
+        ("notes.txt.gz", gzip.compress(b"plain text, not a report"), "gzip"),
+    ):
+        mail = EmailMessage()
+        mail["From"] = "spammer@elsewhere.example"
+        mail["To"] = "dmarc@example.com"
+        mail["Subject"] = "Your invoice"
+        mail.set_content("see attached")
+        mail.add_attachment(payload, maintype="application", subtype=subtype, filename=name)
+        box.deliver(mail.as_bytes())
+
+    assert svc.poll_all()
+    events = svc.repo.events_between(clock.now - DAY, clock.now + DAY)
+    rejected = [e for e in events if e.kind == "attachment_rejected"]
+    assert len(rejected) == 2
+    assert all(e.severity is Severity.INFO for e in rejected)
+    clock.now += timedelta(minutes=1)
+    assert svc.run_daily(clock.now) is None
+    assert out.sent == []
