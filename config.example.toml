@@ -1,0 +1,87 @@
+# Copy to config.toml and adjust. Secrets never go in this file: each
+# *_env key names the environment variable that holds the secret.
+#
+# Point the app at this file with DMARC_CONFIG=/config/config.toml, or put the
+# whole TOML text in the DMARC_CONFIG_TOML environment variable.
+
+# Domains you publish DMARC records for. Subdomains are included.
+# Reports about any other domain are refused and flagged.
+domains = ["example.com"]
+
+[general]
+data_dir = "/data"
+timezone = "Australia/Sydney"   # used for digest send times
+poll_interval_minutes = 15
+log_level = "INFO"
+
+# One block per mailbox that receives DMARC reports.
+[[accounts]]
+name = "dmarc-example"
+host = "imap.example.com"
+port = 993
+username = "dmarc@example.com"
+password_env = "DMARC_IMAP_PASSWORD_EXAMPLE"
+folder = "INBOX"
+# "dedicated": processed mail is moved to processed_folder.
+# "readonly":  nothing in the mailbox is ever changed (for shared mailboxes).
+mode = "dedicated"
+processed_folder = "Processed"
+
+[smtp]
+host = "smtp.example.com"
+port = 587
+security = "starttls"           # or "ssl" (port 465)
+username = "dmarc@example.com"
+password_env = "DMARC_SMTP_PASSWORD"
+from_addr = "dmarc@example.com"
+
+[digest]
+recipients = ["you@example.com"]
+daily_time = "07:00"            # sent only when something needs attention
+weekly_day = "mon"
+weekly_time = "07:30"
+subject_prefix = "[DMARC]"
+
+# Services that legitimately send mail as your domains. A source matches a
+# sender if ANY criterion matches. Unmatched sources that fail DMARC are
+# reported as unknown.
+[[senders]]
+name = "Google Workspace"
+rdns_suffixes = ["google.com", "googlemail.com"]
+
+# [[senders]]
+# name = "Newsletter service"
+# dkim_domains = ["mail.newsletter-service.example"]
+# ip_ranges = ["198.51.100.0/24"]
+
+[retention]
+raw_reports_days = 90           # compressed original XML; 0 = do not keep
+message_log_days = 180
+
+[enrichment]
+rdns = true                     # reverse DNS for source IPs, cached
+
+[api]
+enabled = true
+port = 8080
+token_env = "DMARC_API_TOKEN"   # bearer token for GET /status
+
+# Optional tuning; the defaults are shown.
+# [thresholds]
+# new_source_min_messages = 10
+# known_sender_fail_min_messages = 5
+# fail_rate_spike_points = 15.0
+# fail_rate_min_messages = 50
+# baseline_days = 14
+# silent_reporter_days = 3
+# regular_reporter_min_reports = 5
+# readiness_pass_rate = 98.0
+# readiness_min_days = 14
+
+# [limits]
+# max_message_bytes = 26214400
+# max_attachment_bytes = 10485760
+# max_decompressed_bytes = 52428800
+# max_compression_ratio = 200
+# max_attachments_per_message = 5
+# max_records = 50000

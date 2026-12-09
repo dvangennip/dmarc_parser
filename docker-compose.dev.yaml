@@ -1,0 +1,41 @@
+# Local test stack: the app plus a throwaway IMAP/SMTP server (GreenMail).
+#   docker compose -f docker-compose.dev.yaml up --build
+# Test mailboxes (user / password): dmarc / devpass, info / devpass, owner / devpass
+services:
+  mail:
+    image: greenmail/standalone:2.1.3
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+        -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.users=dmarc:devpass@example.com,info:devpass@example.com,owner:devpass@example.com
+        -Dgreenmail.users.login=local_part
+    ports:
+      - "127.0.0.1:3025:3025"
+      - "127.0.0.1:3143:3143"
+
+  dmarc-parser:
+    build: .
+    depends_on:
+      - mail
+    environment:
+      DMARC_CONFIG: /config/config.toml
+      DMARC_IMAP_PASSWORD_DEV: devpass
+      DMARC_API_TOKEN: dev-token
+    volumes:
+      - ./tools/dev/config.dev.toml:/config/config.toml:ro
+      - dev-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+
+volumes:
+  dev-data:

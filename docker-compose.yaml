@@ -1,0 +1,47 @@
+# Production stack. Works as-is on Coolify ("Docker Compose" build pack) and
+# with plain `docker compose up -d`.
+#
+# Persistent storage: the host folder DMARC_DATA_PATH is mounted at /data and
+# holds the database and config.toml. It must be writable by the container
+# user (uid 10001 by default):   chown -R 10001:10001 /path/to/folder
+services:
+  dmarc-parser:
+    build: .
+    restart: unless-stopped
+    user: "${DMARC_UID:-10001}:${DMARC_GID:-10001}"
+    environment:
+      # Config file inside the persistent folder. Alternatively put the whole
+      # TOML text in DMARC_CONFIG_TOML and no file is needed.
+      DMARC_CONFIG: /data/config.toml
+      DMARC_CONFIG_TOML: ${DMARC_CONFIG_TOML:-}
+      # Secrets. The names must match the *_env keys in config.toml; add one
+      # line per mailbox.
+      DMARC_IMAP_PASSWORD_EXAMPLE: ${DMARC_IMAP_PASSWORD_EXAMPLE:-}
+      DMARC_SMTP_PASSWORD: ${DMARC_SMTP_PASSWORD:-}
+      DMARC_API_TOKEN: ${DMARC_API_TOKEN:-}
+    volumes:
+      - ${DMARC_DATA_PATH:-./data}:/data
+    # Status API. On Coolify, assign a domain to port 8080 if you want it
+    # reachable from outside; otherwise it stays internal. For a plain VPS,
+    # uncomment to reach it from the host only:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "python", "-m", "dmarc_parser", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    # Hardening
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0

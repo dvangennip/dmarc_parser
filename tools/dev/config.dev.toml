@@ -1,0 +1,45 @@
+# Local test configuration for docker-compose.dev.yaml. Not for production:
+# it talks to the bundled test mail server without TLS.
+domains = ["example.com", "example.org"]
+
+[general]
+data_dir = "/data"
+timezone = "Australia/Sydney"
+poll_interval_minutes = 1
+log_level = "INFO"
+allow_insecure_mail = true
+
+[[accounts]]
+name = "dev-dedicated"
+host = "mail"
+port = 3143
+security = "none"
+username = "dmarc"
+password_env = "DMARC_IMAP_PASSWORD_DEV"
+mode = "dedicated"
+
+[[accounts]]
+name = "dev-shared"
+host = "mail"
+port = 3143
+security = "none"
+username = "info"
+password_env = "DMARC_IMAP_PASSWORD_DEV"
+mode = "readonly"
+
+[smtp]
+host = "mail"
+port = 3025
+security = "none"
+from_addr = "dmarc@example.com"
+
+[digest]
+recipients = ["owner@example.com"]
+
+[[senders]]
+name = "Google Workspace"
+rdns_suffixes = ["google.com"]
+ip_ranges = ["209.85.128.0/17"]
+
+[enrichment]
+rdns = false
