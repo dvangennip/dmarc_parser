@@ -10,7 +10,7 @@ import pytest
 from dmarc_parser.app import Service
 from dmarc_parser.config import parse_config
 from dmarc_parser.mail import MailError, extract_message
-from dmarc_parser.models import FetchedMessage, IngestStatus
+from dmarc_parser.models import FetchedMessage, Finding, IngestStatus, Severity
 from mockgen import (
     Scenario,
     hostile_emails,
@@ -336,6 +336,55 @@ def test_spoof_burst_sends_one_daily_digest_naming_domain_and_source(env):
     # Same day again: already notified, nothing more is sent.
     assert svc.run_daily(clock.now + timedelta(hours=1)) is None
     assert len(out.sent) == 1
+
+
+class StubAnalyzer:
+    def __init__(self, findings):
+        self.findings = findings
+
+    def run_rules(self, now):
+        return list(self.findings)
+
+
+def test_findings_cut_by_the_digest_cap_are_sent_in_the_next_digest(tmp_path):
+    findings = [
+        Finding(
+            rule="new_unknown_source",
+            severity=Severity.WARNING,
+            title=f"Unknown source number {i:02d}",
+            detail="Mail failed DMARC from an unknown network.",
+            key=f"new_unknown_source:example.com:net:{i:02d}",
+            domain="example.com",
+        )
+        for i in range(60)
+    ]
+    clock, out = Clock(START + 20 * DAY), Outbox()
+    svc = Service(
+        make_config(tmp_path),
+        env={"PW": "secret"},
+        clock=clock,
+        fetcher_factory=Mailbox().factory,
+        mailer=out,
+        analyzer=StubAnalyzer(findings),
+    )
+    try:
+        first = svc.run_daily(clock.now)
+        second = svc.run_daily(clock.now + DAY)
+        third = svc.run_daily(clock.now + 2 * DAY)
+    finally:
+        svc.close()
+
+    assert first is not None and second is not None
+    assert len(first.finding_keys) == 40 and len(second.finding_keys) == 20
+    assert not set(first.finding_keys) & set(second.finding_keys)
+    assert set(first.finding_keys) | set(second.finding_keys) == {f.key for f in findings}
+    for f in findings:
+        assert (f.title in first.body) != (f.title in second.body)
+    assert "20 more findings" in " ".join(first.body.split())
+    assert "not shown" not in second.body
+    # Everything has now been reported once; the weekly repeat is not due yet.
+    assert third is None
+    assert len(out.sent) == 2
 
 
 def test_weekly_digest_matches_database(env):

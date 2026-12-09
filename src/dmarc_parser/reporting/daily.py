@@ -199,16 +199,11 @@ def build_daily(
             lines.append(f"  ... and {len(todo) - MAX_TODO} more (see below)")
         lines.append("")
 
-    budget = MAX_ITEMS
-    hidden = 0
-
-    def take() -> bool:
-        nonlocal budget, hidden
-        if budget <= 0:
-            hidden += 1
-            return False
-        budget -= 1
-        return True
+    # Only findings count against the cap: the most severe come first, and those that do
+    # not fit stay pending and lead a later digest. Events are already grouped by kind,
+    # so they are few and are always listed (they are reported once and never again).
+    shown_keys = {f.key for f in ordered[:MAX_ITEMS]}
+    hidden = len(ordered) - len(shown_keys)
 
     by_domain: dict[str, list[Finding]] = {}
     for f in ordered:
@@ -219,7 +214,7 @@ def build_daily(
     for dom in domain_order:
         section: list[str] = []
         for f in by_domain[dom]:
-            if not take():
+            if f.key not in shown_keys:
                 continue
             section += wrap(f"{_TAG[f.severity]} {clean(f.title, 160)}", "", "  ")
             section += wrap(clean(f.detail, 2000))
@@ -230,8 +225,6 @@ def build_daily(
 
     loud_lines: list[str] = []
     for g in loud:
-        if not take():
-            continue
         text, extra = _event_summary(g, clean)
         loud_lines += wrap(f"{_TAG[g.severity]} {text}", "", "  ")
         for line in extra:
@@ -243,8 +236,6 @@ def build_daily(
 
     quiet_lines: list[str] = []
     for g in quiet:
-        if not take():
-            continue
         text, _ = _event_summary(g, clean)
         quiet_lines += wrap(text, "  - ", "    ")
     if quiet_lines:
@@ -253,10 +244,16 @@ def build_daily(
         lines.append("")
 
     if hidden:
-        lines += [f"... and {hidden} more items not shown.", ""]
+        more = _plural(hidden, "more finding is", "more findings are")
+        lines += wrap(f"... and {more} not shown here; the next daily digest will list them.", "")
+        lines.append("")
 
     lines += [
         "--",
         "Sent by dmarc-parser. An ongoing issue is repeated at most once a week.",
     ]
-    return Digest(subject=subject, body="\n".join(lines) + "\n")
+    return Digest(
+        subject=subject,
+        body="\n".join(lines) + "\n",
+        finding_keys=tuple(f.key for f in ordered[:MAX_ITEMS]),
+    )

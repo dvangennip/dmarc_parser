@@ -166,9 +166,24 @@ def test_length_is_capped() -> None:
     findings = [_finding(f"new_unknown_source:example.com:net:10.{i}.0.0/24") for i in range(60)]
     digest = build_daily(findings, [_event("imap_error")], config=CONFIG, now=NOW)
     assert digest is not None
-    assert "... and 21 more items not shown." in digest.body
+    body = " ".join(digest.body.split())
+    assert "... and 20 more findings are not shown here; the next daily digest will" in body
     assert "... and 51 more (see below)" in digest.body
-    assert digest.body.count("[WARNING]") == 40
+    # 40 findings plus the event group, which never counts against the cap.
+    assert digest.body.count("[WARNING]") == 41
+    assert "mailbox connection problem" in digest.body
+    # Only the findings that were listed are reported back for marking as notified.
+    assert len(digest.finding_keys) == 40
+    assert len(set(digest.finding_keys)) == 40
+    assert set(digest.finding_keys) < {f.key for f in findings}
+
+
+def test_uncapped_digest_reports_every_finding_key() -> None:
+    findings = [_finding(f"new_unknown_source:example.com:net:10.{i}.0.0/24") for i in range(3)]
+    digest = build_daily(findings, [], config=CONFIG, now=NOW)
+    assert digest is not None
+    assert sorted(digest.finding_keys) == sorted(f.key for f in findings)
+    assert "not shown" not in digest.body
 
 
 # -- hostile content ---------------------------------------------------------------

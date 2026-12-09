@@ -339,8 +339,15 @@ class Service:
             return digest
         if digest is not None:
             self.mailer.send(digest.subject, digest.body, self.config.digest.recipients)
-            self.repo.mark_findings_notified([f.key for f in pending], now)
-            log.info("daily digest sent: %d finding(s), %d event(s)", len(pending), len(events))
+            # Only what the digest actually listed; findings cut by its length cap stay
+            # pending and are sent with the next one.
+            self.repo.mark_findings_notified(digest.finding_keys, now)
+            log.info(
+                "daily digest sent: %d of %d finding(s), %d event(s)",
+                len(digest.finding_keys),
+                len(pending),
+                len(events),
+            )
         self.repo.set_state("daily_events_since", now.isoformat(), now)
         return digest
 

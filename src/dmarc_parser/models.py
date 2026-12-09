@@ -199,6 +199,9 @@ class Finding:
 class Digest:
     subject: str
     body: str  # plain text
+    # Keys of the findings actually listed in the body. A long digest is capped, and only
+    # these may be marked as notified; the rest stay pending for the next digest.
+    finding_keys: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------
