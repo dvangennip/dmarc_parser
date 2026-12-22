@@ -55,7 +55,7 @@ example.com
 
    | Variable | Purpose |
    |---|---|
-   | `DMARC_DATA_PATH` | Host folder mounted at `/data` (database and `config.toml`) |
+   | `DMARC_DATA_PATH` | Host folder mounted at `/data` (database and `config.toml`); default `/var/www/dmarc-parser` |
    | `DMARC_IMAP_PASSWORD_…` | One per mailbox; names must match `password_env` in the config **and** be listed under `environment:` in `docker-compose.yaml` |
    | `DMARC_SMTP_PASSWORD` | SMTP password for sending digests |
    | `DMARC_API_TOKEN` | Bearer token for `GET /status` (`openssl rand -hex 32`) |

@@ -22,7 +22,7 @@ services:
       DMARC_SMTP_PASSWORD: ${DMARC_SMTP_PASSWORD:-}
       DMARC_API_TOKEN: ${DMARC_API_TOKEN:-}
     volumes:
-      - ${DMARC_DATA_PATH:-./data}:/data
+      - ${DMARC_DATA_PATH:-/var/www/dmarc-parser}:/data
     # Status API. On Coolify, assign a domain to port 8080 if you want it
     # reachable from outside; otherwise it stays internal. For a plain VPS,
     # uncomment to reach it from the host only:
