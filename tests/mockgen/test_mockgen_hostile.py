@@ -119,8 +119,14 @@ t = time.time()
 from mockgen.hostile import hostile_attachments, hostile_emails
 cases = hostile_attachments()
 n = sum(len(e.data) for e in hostile_emails() if not e.large)
-rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(time.time() - t, rss * (1 if sys.platform == "darwin" else 1024), len(cases), n)
+if sys.platform == "linux":
+    # ru_maxrss carries the parent's peak over into a new process on Linux, so it would
+    # measure pytest itself. VmHWM covers this process only.
+    status = open("/proc/self/status").read()
+    rss = int(status.split("VmHWM:")[1].split()[0]) * 1024
+else:
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes on macOS
+print(time.time() - t, rss, len(cases), n)
 """
 
 

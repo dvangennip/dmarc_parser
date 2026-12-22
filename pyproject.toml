@@ -3,6 +3,8 @@ name = "dmarc-parser"
 version = "0.1.0"
 description = "Ingests DMARC aggregate reports from IMAP, stores them in SQLite and emails digests."
 requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "defusedxml>=0.7.1",
     "tzdata>=2025.1",

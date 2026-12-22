@@ -11,6 +11,34 @@ mailboxes, stores them in SQLite, and emails:
 
 Design and validation criteria: [docs/plan.md](docs/plan.md).
 
+**Status:** new. It has been run end to end against a throwaway mail server,
+but not yet against a real mail provider, so verified TLS and login failures
+are covered only by tests with fake servers. Run the setup check in step 5
+below before relying on it.
+
+**Requirements:** Docker with Compose, an IMAP mailbox and an SMTP account that
+accept a user name and password (no OAuth). Development needs
+[uv](https://docs.astral.sh/uv/) and Python 3.14.
+
+### Example daily digest
+
+```
+Subject: [DMARC] 1 issue needs attention: example.com
+
+DMARC daily check - Mon 5 Jan 2026 07:00 (Australia/Sydney)
+
+In short: 1 thing needs your attention.
+
+What to do
+----------
+  1. Fix DKIM signing for Mailchimp on example.com
+
+example.com
+-----------
+[WARNING] Mailchimp is failing DMARC for example.com
+  26 of 26 messages failed. What to do: turn on DKIM signing in Mailchimp.
+```
+
 ## Deploy
 
 1. Create a persistent folder on the host and make it writable by uid 10001:
@@ -52,14 +80,59 @@ Then point the `rua=` tag of each domain's DMARC record at the mailbox, e.g.
 - `readonly`: for shared mailboxes. The mailbox is opened read-only and no
   flag, folder or message is ever changed.
 
+A message that cannot be downloaded or processed is tried again on later polls,
+and the messages behind it in that mailbox wait. After five attempts it is
+skipped and reported in the daily digest.
+
 ## Monitoring
 
 - `GET /healthz` — 200 while the service loop is alive (used by the container
-  healthcheck). Mail-server outages do not make it unhealthy.
+  healthcheck). Mail-server outages do not make it unhealthy. With
+  `api.enabled = false` nothing serves this, so the container healthcheck always
+  passes and only shows that the container is running.
 - `GET /status` with `Authorization: Bearer $DMARC_API_TOKEN` — last poll per
   mailbox with any error, digest schedule and failures, database totals.
 
 The weekly email doubles as a heartbeat: if it stops arriving, look here.
+
+## Backup and upgrade
+
+Everything worth keeping is in the persistent folder: `config.toml` and
+`dmarc.sqlite`. While the service runs, do not just copy the database file,
+because recent writes may still be in its `-wal` file. Make a consistent copy
+instead (the target file must not exist yet):
+
+```bash
+docker compose exec dmarc-parser python -m sqlite3 /data/dmarc.sqlite "VACUUM INTO '/data/backup.sqlite'"
+```
+
+To restore, stop the service, delete `dmarc.sqlite-wal` and `dmarc.sqlite-shm`
+if present, and put the copy back as `dmarc.sqlite`, owned by uid 10001.
+
+To upgrade, back up and redeploy. Database migrations run at startup. An older
+version refuses to open a database that a newer one has migrated, so going back
+means restoring the backup.
+
+## Security
+
+Mail and attachments are treated as hostile input:
+
+- Size, compression-ratio, depth and element limits apply while data is being
+  read, so archive and XML bombs are cut off early. Nothing is extracted to disk.
+- Zip files must hold exactly one file; nested, encrypted and zip64 archives are
+  refused. XML with a DTD, entities or external references is refused.
+- Every field is validated. Reports about domains you did not configure are not
+  stored.
+- Digests are plain text, with control characters removed and links from reports
+  made unclickable.
+- The container runs as a non-root user with a read-only root filesystem, no
+  capabilities, and memory, CPU and process limits.
+- Mail connections use verified TLS unless `general.allow_insecure_mail` is set.
+  Secrets are read from environment variables only.
+
+DMARC reports are not authenticated, so someone who knows the mailbox address
+can send a forged report about your own domain. Treat a surprising finding as a
+prompt to check, not as proof.
 
 ## Commands
 
@@ -69,6 +142,7 @@ python -m dmarc_parser check-config [--connect [--send-test]]
 python -m dmarc_parser poll-once
 python -m dmarc_parser digest daily|weekly [--send]   # prints unless --send
 python -m dmarc_parser ingest-file FILE.eml…    # backfill from saved messages
+python -m dmarc_parser healthcheck              # exit 0 if the service is healthy
 ```
 
 ## Development
@@ -76,8 +150,13 @@ python -m dmarc_parser ingest-file FILE.eml…    # backfill from saved messages
 ```bash
 uv sync
 uv run pytest            # unit, cross-domain and service-level tests
-uv run ruff check . && uv run mypy
+uv run ruff format --check . && uv run ruff check . && uv run mypy
+uv run pip-audit         # known vulnerabilities in dependencies
 ```
+
+GitHub Actions ([ci.yml](.github/workflows/ci.yml)) runs these checks, requires
+90% test coverage and builds the Docker image, on pushes to `main`, on pull
+requests and weekly.
 
 Local end-to-end stack with a throwaway mail server (users `dmarc`, `info`,
 `owner`, password `devpass`; status token `dev-token`):
@@ -103,3 +182,7 @@ src/dmarc_parser/
   scheduler.py, app.py   scheduling and the composition root
 tools/mockgen/           report, noise and hostile-input generator
 ```
+
+## Licence
+
+[MIT](LICENSE)
