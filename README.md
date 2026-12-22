@@ -11,10 +11,10 @@ mailboxes, stores them in SQLite, and emails:
 
 Design and validation criteria: [docs/plan.md](docs/plan.md).
 
-**Status:** new. It has been run end to end against a throwaway mail server,
-but not yet against a real mail provider, so verified TLS and login failures
-are covered only by tests with fake servers. Run the setup check in step 5
-below before relying on it.
+**Status:** new. It is deployed on Coolify, where IMAP login and sending work
+over verified TLS with a real mail provider. Processing of reports has so far
+been tested with generated ones only. Mail servers differ, so run the setup
+check in step 5 below before relying on it.
 
 **Requirements:** Docker with Compose, an IMAP mailbox and an SMTP account that
 accept a user name and password (no OAuth). Development needs
@@ -83,6 +83,87 @@ Then point the `rua=` tag of each domain's DMARC record at the mailbox, e.g.
 A message that cannot be downloaded or processed is tried again on later polls,
 and the messages behind it in that mailbox wait. After five attempts it is
 skipped and reported in the daily digest.
+
+## Usage
+
+The app has no interface: once deployed it polls the mailboxes (every 15 minutes
+by default) and writes to the `recipients` in the `[digest]` section.
+
+### What to expect
+
+Mail providers usually send one report per domain per day, covering the day
+before. After you publish the `rua=` address, allow a day or two for the first
+ones. Domains that send little mail get few reports.
+
+| Email | When (defaults) | Contents |
+|---|---|---|
+| Daily digest | 07:00, only if something needs attention | What is wrong and what to do about it |
+| Weekly summary | Monday 07:30, always | Pass rates against the week before, top sources, unknown senders, policy readiness, action list |
+
+Change the times with `daily_time`, `weekly_day` and `weekly_time`; they use the
+`timezone` in `[general]`. An ongoing issue is repeated at most once a week,
+unless it gets worse. No daily digest is good news; no weekly summary means
+something is broken.
+
+The first weeks are the noisiest, because every failing source is new to the
+app. Expect to spend a little time telling it which services are yours.
+
+### What the daily digest reports
+
+| Item | What to do |
+|---|---|
+| One of your senders is failing DMARC | Follow the fix in the digest, usually turning on DKIM at that service. `[URGENT]` means mail is being quarantined or rejected |
+| Unknown source sending as your domain | See the next section |
+| More mail than usual is failing | Check the sources it lists |
+| DMARC policy changed | Nothing if you did it. If not, check your DNS and its login |
+| No reports for a domain | Check the DMARC record and the mailbox |
+| Rejected attachments, reports about other domains, mail-server errors | Follow the advice in the digest |
+
+### When a sender is not recognised
+
+First decide whether the source is yours. Compare the server name and address in
+the digest with the services that send mail for you: newsletters, shop, invoicing,
+helpdesk, website forms.
+
+**It is yours.** Two things to do:
+
+1. Add it to `config.toml` and restart the container. One matching line is enough:
+
+   ```toml
+   [[senders]]
+   name = "Newsletter service"
+   rdns_suffixes = ["newsletter.example"]        # server names ending in this
+   # dkim_domains = ["newsletter.example"]       # domain in its DKIM signature
+   # envelope_domains = ["bounce.newsletter.example"]  # its return-path domain
+   # ip_ranges = ["198.51.100.0/24"]             # its published addresses
+   ```
+
+   Server names marked "unverified" (or `?` in the weekly summary) can be faked and
+   are never matched, so use one of the other lines for those. DKIM and return-path
+   domains count only when that check passed.
+
+2. Turn on DKIM signing with your own domain in that service's settings. Listing a
+   sender only tells the app who it is; it does not make its mail pass DMARC.
+
+**It is not yours.** It is probably someone forging your address. Do not add it.
+There is nothing to fix on your side; a stricter DMARC policy is what stops it.
+
+**You are not sure.** Leave it unlisted and see whether it returns in the weekly
+summary, which lists unknown sources that fail DMARC.
+
+To see the effect of a configuration change without waiting, print a digest:
+
+```bash
+docker compose exec dmarc-parser python -m dmarc_parser digest weekly
+```
+
+### Tightening the policy
+
+`p=none` only monitors. The weekly summary says per domain whether it is ready for
+the next step (`none`, then `quarantine`, then `reject`). That takes at least 14
+days of reports, your services listed under `[[senders]]`, and 98% of their mail
+passing. Until your senders are listed the verdict stays "not ready", because the
+app cannot tell your mail from forged mail. You change the DNS record yourself.
 
 ## Monitoring
 
