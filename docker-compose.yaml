@@ -17,6 +17,8 @@ services:
       # Secrets. The names must match the *_env keys in config.toml; add one
       # line per mailbox.
       DMARC_IMAP_PASSWORD_EXAMPLE: ${DMARC_IMAP_PASSWORD_EXAMPLE:-}
+      DMARC_IMAP_PASSWORD_COM: ${DMARC_IMAP_PASSWORD_COM:-}
+      DMARC_IMAP_PASSWORD_COM_AU: ${DMARC_IMAP_PASSWORD_COM_AU:-}
       DMARC_SMTP_PASSWORD: ${DMARC_SMTP_PASSWORD:-}
       DMARC_API_TOKEN: ${DMARC_API_TOKEN:-}
     volumes:
